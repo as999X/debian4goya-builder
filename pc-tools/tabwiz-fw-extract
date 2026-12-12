@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""tabwiz-fw-extract FIRMWARE OUT.img  - the P3110 system partition out of YOUR firmware file, as a plain ext4 image.
+FIRMWARE: the zip from the web (MOT-P3110XWBLH3-....zip) or the Odin file inside it (P3110XWBLH3_..._HOME.tar.md5 / .tar).
+Everything is streamed: no unpacked zip, no .tar.md5 and no sparse system.img are written, only OUT.img. Before
+writing it checks the free space (the raw image + EXTRA_MB for the pictures taken out of it) and stops if it is short.
+Exit 3 = not enough space (the message says how much is needed)."""
+import os, shutil, struct, sys, tarfile, zipfile
+
+EXTRA_MB = int(os.environ.get('EXTRA_MB', '500'))   # the pictures, fonts and sounds copied out of the image
+
+def odin_stream(fw):
+    """a file object reading the Odin tar (inside the zip or as it is)"""
+    if zipfile.is_zipfile(fw):
+        z = zipfile.ZipFile(fw)
+        names = [n for n in z.namelist() if n.lower().endswith(('.tar.md5', '.tar'))]
+        if not names: sys.exit('no .tar.md5 inside %s' % fw)
+        return z.open(max(names, key=lambda n: z.getinfo(n).file_size))
+    return open(fw, 'rb')
+
+def need_space(out, raw):
+    d = os.path.dirname(os.path.abspath(out))
+    free = shutil.disk_usage(d).free
+    need = raw + EXTRA_MB * 2**20
+    print('    firmware: system %d MB + %d MB for the pictures = %d MB needed, %d MB free in %s'
+          % (raw >> 20, EXTRA_MB, need >> 20, free >> 20, d), flush=True)
+    if free < need:
+        print('    NOT ENOUGH SPACE: free %d MB more in %s' % (((need - free) >> 20) + 1, d), flush=True); sys.exit(3)
+
+def read_exact(f, n):
+    b = bytearray()
+    while len(b) < n:
+        c = f.read(n - len(b))
+        if not c: raise EOFError('the firmware file ends too early')
+        b += c
+    return bytes(b)
+
+def unsparse(f, out, first):
+    """Android sparse image -> raw (chunks: raw, fill, don't care, crc)"""
+    magic, major, minor, fhs, chs, blk, total_blks, total_chunks, _ = struct.unpack('<IHHHHIIII', first)
+    need_space(out, blk * total_blks)
+    if fhs > 28: read_exact(f, fhs - 28)
+    with open(out, 'wb') as o:
+        for _ in range(total_chunks):
+            ctype, _, nblk, tsize = struct.unpack('<HHII', read_exact(f, chs))
+            if chs > 12: read_exact(f, chs - 12)
+            n = nblk * blk
+            if ctype == 0xCAC1:   # raw
+                left = n
+                while left:
+                    c = f.read(min(left, 1 << 20))
+                    if not c: raise EOFError('the firmware file ends too early')
+                    o.write(c); left -= len(c)
+            elif ctype == 0xCAC2:   # fill
+                pat = read_exact(f, 4) * (1 << 18)
+                left = n
+                while left: k = min(left, len(pat)); o.write(pat[:k]); left -= k
+            elif ctype == 0xCAC3: o.seek(n, 1)   # don't care: a hole
+            elif ctype == 0xCAC4: read_exact(f, 4)
+            else: sys.exit('unknown sparse chunk %x' % ctype)
+        o.truncate(blk * total_blks)
+
+def main():
+    # tabwiz-fw-extract FIRMWARE OUT.img [BOOT_OUT.img]   (the boot image too, for the charging pictures)
+    if len(sys.argv) not in (3, 4): sys.exit(__doc__)
+    fw, out = sys.argv[1], sys.argv[2]
+    boot = sys.argv[3] if len(sys.argv) == 4 else None
+    got_sys = got_boot = False
+    with tarfile.open(fileobj=odin_stream(fw), mode='r|') as t:   # streaming: .tar.md5 has the md5 after the tar end
+        for m in t:
+            b = os.path.basename(m.name).lower()
+            if boot and b == 'boot.img' and not got_boot:
+                with open(boot, 'wb') as o:
+                    shutil.copyfileobj(t.extractfile(m), o, 1 << 20)
+                got_boot = True
+            elif b in ('system.img', 'system.img.ext4') and not got_sys:
+                f = t.extractfile(m)
+                first = read_exact(f, 28)
+                if struct.unpack('<I', first[:4])[0] == 0xED26FF3A: unsparse(f, out, first)
+                else:
+                    need_space(out, m.size)
+                    with open(out, 'wb') as o:
+                        o.write(first); shutil.copyfileobj(f, o, 1 << 20)
+                print('    firmware: %s ready' % out, flush=True)
+                got_sys = True
+            if got_sys and (got_boot or not boot):
+                return
+    if not got_sys: sys.exit('no system.img in %s' % fw)
+
+if __name__ == '__main__':
+    try: main()
+    except EOFError as e: sys.exit(str(e))

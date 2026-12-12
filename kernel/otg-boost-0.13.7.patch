@@ -1,0 +1,32 @@
+--- a/drivers/power/supply/smb328-charger.c	2026-12-05 16:08:05.775097370 +0000
++++ b/drivers/power/supply/smb328-charger.c	2026-12-05 16:08:05.776559996 +0000
+@@ -333,7 +333,7 @@
+ 		chg->otg_on = on;
+ 		chg->charge_on = false;
+ 		chg->configured = false;
+-		dev_info(chg->dev, "USB host cable: VBUS boost %s\n",
++		dev_info_ratelimited(chg->dev, "USB host cable: VBUS boost %s\n",
+ 			 on ? "on" : "off");
+ 	}
+ 	return ret;
+@@ -355,6 +355,20 @@
+ 				dev_err(chg->dev, "OTG boost %s failed: %d\n",
+ 					host ? "on" : "off", ret);
+ 		}
++		if (host && chg->otg_on) {
++			/* the charger's I2C watchdog resets its registers to the OTP defaults
++			 * (0x06 bit 5 clear = boost off): keep the boost asserted, as the
++			 * stock driver's periodic set_property did */
++			int v = smb328_read(chg, SMB328_OTG_LDO_CTRL);
++
++			if (v >= 0 && !(v & BIT(5))) {
++				i2c_smbus_write_byte_data(chg->client, SMB328_IRQ_CLEAR, 0xff);
++				chg->otg_on = false;
++				ret = smb328_set_otg(chg, true);
++				if (ret)
++					dev_err(chg->dev, "OTG boost re-enable failed: %d\n", ret);
++			}
++		}
+ 		if (host) {
+ 			chg->online = false;
+ 			chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;

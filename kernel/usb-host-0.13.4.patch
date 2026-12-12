@@ -1,0 +1,55 @@
+diff --git a/drivers/usb/chipidea/ci_hdrc_pxa.c b/drivers/usb/chipidea/ci_hdrc_pxa.c
+index 79ec9f83c..8eee3b4ff 100644
+--- a/drivers/usb/chipidea/ci_hdrc_pxa.c
++++ b/drivers/usb/chipidea/ci_hdrc_pxa.c
+@@ -214,6 +214,10 @@ static int ci_hdrc_pxa_probe(struct platform_device *pdev)
+ 		pxa->pdata.dr_mode = USB_DR_MODE_PERIPHERAL;
+ 
+ 	pxa->pdata.flags = CI_HDRC_DISABLE_STREAMING | CI_HDRC_REQUIRES_ALIGNED_DMA;
++	/* the U2O controller does host (EHCI at +0x100, as the stock kernel's ehci-mv used it) but its
++	 * DCCPARAMS has no HC bit: without this the core says "doesn't support host" and OTG never works */
++	if (pxa->pdata.dr_mode == USB_DR_MODE_OTG)
++		pxa->pdata.flags |= CI_HDRC_FORCE_DUAL_ROLE;
+ 
+ 	if (of_property_read_bool(dev->of_node, "force-vbus"))
+ 		pxa->pdata.flags |= CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS;
+diff --git a/drivers/usb/chipidea/core.c b/drivers/usb/chipidea/core.c
+index 5ad3d93c2..2e630955f 100644
+--- a/drivers/usb/chipidea/core.c
++++ b/drivers/usb/chipidea/core.c
+@@ -843,6 +843,8 @@ static void ci_get_otg_capable(struct ci_hdrc *ci)
+ {
+ 	if (ci->platdata->flags & CI_HDRC_DUAL_ROLE_NOT_OTG)
+ 		ci->is_otg = false;
++	else if (ci->platdata->flags & CI_HDRC_FORCE_DUAL_ROLE)
++		ci->is_otg = true;
+ 	else
+ 		ci->is_otg = (hw_read(ci, CAP_DCCPARAMS,
+ 				DCCPARAMS_DC | DCCPARAMS_HC)
+diff --git a/drivers/usb/chipidea/host.c b/drivers/usb/chipidea/host.c
+index 71b26d0d1..cb19899ed 100644
+--- a/drivers/usb/chipidea/host.c
++++ b/drivers/usb/chipidea/host.c
+@@ -253,7 +253,8 @@ int ci_hdrc_host_init(struct ci_hdrc *ci)
+ {
+ 	struct ci_role_driver *rdrv;
+ 
+-	if (!hw_read(ci, CAP_DCCPARAMS, DCCPARAMS_HC))
++	if (!(ci->platdata->flags & CI_HDRC_FORCE_DUAL_ROLE) &&
++	    !hw_read(ci, CAP_DCCPARAMS, DCCPARAMS_HC))
+ 		return -ENXIO;
+ 
+ 	rdrv = devm_kzalloc(ci->dev, sizeof(struct ci_role_driver), GFP_KERNEL);
+diff --git a/include/linux/usb/chipidea.h b/include/linux/usb/chipidea.h
+index be4e57406..4867bf8b0 100644
+--- a/include/linux/usb/chipidea.h
++++ b/include/linux/usb/chipidea.h
+@@ -61,6 +61,8 @@ struct ci_hdrc_platform_data {
+ #define CI_HDRC_OVERRIDE_PHY_CONTROL	BIT(12) /* Glue layer manages phy */
+ #define CI_HDRC_REQUIRES_ALIGNED_DMA	BIT(13)
+ #define CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS BIT(14)
++/* host + device controller whose DCCPARAMS lacks the HC bit (Marvell PXA988 U2O) */
++#define CI_HDRC_FORCE_DUAL_ROLE		BIT(15)
+ 	enum usb_dr_mode	dr_mode;
+ #define CI_HDRC_CONTROLLER_RESET_EVENT		0
+ #define CI_HDRC_CONTROLLER_STOPPED_EVENT	1

@@ -1,0 +1,18 @@
+diff --git a/arch/arm/boot/dts/pxa986-samsung-goyawifi.dts b/arch/arm/boot/dts/pxa986-samsung-goyawifi.dts
+index ca8b5c866..cccc2c313 100644
+--- a/arch/arm/boot/dts/pxa986-samsung-goyawifi.dts
++++ b/arch/arm/boot/dts/pxa986-samsung-goyawifi.dts
+@@ -577,9 +577,11 @@
+ 	};
+ };
+ 
+-/* ChipIdea USB 2.0 Device Controller */
++/* ChipIdea USB 2.0: device (to a PC) and, with an OTG cable (the MUIC sees its ID pin), host for USB sticks,
++ * keyboards and mice (TabWizDE 0.13). The tablet does not power the OTG port: a powered hub or Y-cable is needed. */
+ &usb {
+-	extcon = <&muic>;
++	extcon = <&muic>, <&muic>;
++	dr_mode = "otg";
+ 	force-vbus;
+ 	status = "okay";
+ };

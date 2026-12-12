@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""tabwiz-charger-pics OUT.bin SOURCE...   - the charging pictures for the firmware's charging screen.
+
+SOURCE: an Android boot.img (its ramdisk) or a folder (a mounted system image / an unpacked ramdisk).
+Looked for: res/images/charger/battery_0..5.png, battery_charge.png, battery_fail.png (Android 4's
+"charger"), also media/battery_*.png. Samsung's .qmg pictures (playlpm) cannot be read and are only
+reported. OUT.bin goes to \\tabwiz\\charger.bin on the card's FAT partition; the firmware reads it:
+  "TWCHG1\\0\\0", UINT32 count, then per picture UINT32 id (0-5 level, 6 charge, 7 fail), w, h, w*h BGRA.
+Exit 2 = no usable pictures (the firmware then draws the same battery itself)."""
+import gzip, io, lzma, os, struct, sys
+from PIL import Image
+
+NAMES = {'battery_%d.png' % i: i for i in range(6)}
+NAMES.update({'battery_charge.png': 6, 'battery_fail.png': 7})
+
+
+def ramdisk_of(path):
+    d = open(path, 'rb').read()
+    if d[:8] != b'ANDROID!':
+        return None
+    ks, _, rs = struct.unpack('<III', d[8:20])
+    pg = struct.unpack('<I', d[36:40])[0]
+    ro = pg + (ks + pg - 1) // pg * pg
+    rd = d[ro:ro + rs]
+    for dec in (gzip.decompress, lzma.decompress, lambda x: x):
+        try:
+            out = dec(rd)
+            if out[:6] in (b'070701', b'070702'):
+                return out
+        except Exception:
+            pass
+    return None
+
+
+def cpio_files(data):
+    """newc cpio -> {name: bytes}"""
+    files, o = {}, 0
+    while o + 110 <= len(data):
+        h = data[o:o + 110]
+        if h[:6] not in (b'070701', b'070702'):
+            break
+        size = int(h[54:62], 16)
+        nsz = int(h[94:102], 16)
+        name = data[o + 110:o + 110 + nsz - 1].decode('latin1')
+        o = (o + 110 + nsz + 3) & ~3
+        if name == 'TRAILER!!!':
+            break
+        files[name] = data[o:o + size]
+        o = (o + size + 3) & ~3
+    return files
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    out, found, qmg = sys.argv[1], {}, []
+    for src in sys.argv[2:]:
+        if os.path.isdir(src):
+            for root, _, fs in os.walk(src):
+                for f in fs:
+                    p = os.path.join(root, f)
+                    if f.lower().endswith('.qmg') and ('batt' in f.lower() or 'charg' in f.lower()):
+                        qmg.append(os.path.relpath(p, src))
+                    if f in NAMES and (root.endswith('images/charger') or root.endswith('media')):
+                        found.setdefault(NAMES[f], (p, open(p, 'rb').read()))
+        elif os.path.isfile(src):
+            rd = ramdisk_of(src)
+            if rd is None:
+                print('    charging pictures: %s is not an Android boot image' % src)
+                continue
+            for name, data in cpio_files(rd).items():
+                b = os.path.basename(name)
+                if b in NAMES and 'charger' in name:
+                    found.setdefault(NAMES[b], (src + ':' + name, data))
+    if qmg:
+        print('    charging pictures: Samsung .qmg found (%s ...), they cannot be read' % qmg[0])
+    if not any(i < 6 for i in found):
+        print('    charging pictures: none in the firmware; the charging screen draws the Android 4 battery itself')
+        sys.exit(2)
+    blob = bytearray(b'TWCHG1\0\0' + struct.pack('<I', len(found)))
+    for i, (src, data) in sorted(found.items()):
+        im = Image.open(io.BytesIO(data)).convert('RGBA')
+        bg = Image.new('RGBA', im.size, (0, 0, 0, 255))
+        bg.alpha_composite(im)
+        r, g, b, _ = bg.split()
+        bgra = Image.merge('RGBA', (b, g, r, Image.new('L', im.size, 0)))
+        blob += struct.pack('<III', i, im.width, im.height) + bgra.tobytes()
+    open(out, 'wb').write(blob)
+    print('    charging pictures: %d from %s' % (len(found), os.path.basename(found[min(found)][0].split(':')[0])))
+
+
+if __name__ == '__main__':
+    main()
