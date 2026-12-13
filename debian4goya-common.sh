@@ -41,6 +41,30 @@ find_touchwiz() {
 	echo "$d"
 }
 
+# ---- the goya-system sources (alpha6d: a separate public repository: what makes Debian run on the SM-T110 -
+# firmware, GPU/display, touch, memory, camera, the fixes file, the session/login glue). Same rules as above:
+#   GOYA_SYSTEM_SRC=/path  |  ../goya-system  |  GOYA_SYSTEM_REPO (default below) cloned into work/cache/goya-system
+D4G_GS_REPO=${GOYA_SYSTEM_REPO:-https://github.com/as999X/goya-system}
+find_goya_system() {
+	if [ -n "${D4G_GS_SRC:-}" ] && [ -f "$D4G_GS_SRC/system/tabwiz-fixes" ]; then echo "$D4G_GS_SRC"; return 0; fi
+	if [ -n "${GOYA_SYSTEM_SRC:-}" ]; then
+		[ -f "$GOYA_SYSTEM_SRC/system/tabwiz-fixes" ] || { echo "GOYA_SYSTEM_SRC=$GOYA_SYSTEM_SRC is not goya-system" >&2; return 1; }
+		readlink -f "$GOYA_SYSTEM_SRC"; return 0
+	fi
+	if [ -f "$D4G_HERE/../goya-system/system/tabwiz-fixes" ]; then readlink -f "$D4G_HERE/../goya-system"; return 0; fi
+	command -v git >/dev/null || { echo "git is needed to download goya-system (sudo dnf install git)" >&2; return 1; }
+	local d=$CACHE/goya-system
+	if [ -d "$d/.git" ]; then
+		git -C "$d" fetch -q --depth 1 origin >&2 2>/dev/null && git -C "$d" reset -q --hard FETCH_HEAD >&2 2>/dev/null \
+			|| echo "    (could not update goya-system from $D4G_GS_REPO: the copy from before is used)" >&2
+	else
+		rm -rf "$d"; echo "    downloading goya-system from $D4G_GS_REPO" >&2
+		git clone -q --depth 1 "$D4G_GS_REPO" "$d" >&2 || { rm -rf "$d"; echo "could not download $D4G_GS_REPO (network? or give GOYA_SYSTEM_SRC=/path)" >&2; return 1; }
+	fi
+	[ -f "$d/system/tabwiz-fixes" ] || { echo "$D4G_GS_REPO is not goya-system" >&2; return 1; }
+	echo "$d"
+}
+
 # ---- cleaning: only when nothing under work/ is still mounted (rm -rf through a mount would reach the card)
 d4g_mounted() { grep -q " $WORK/" /proc/self/mountinfo 2>/dev/null; }
 d4g_clean_temp() {

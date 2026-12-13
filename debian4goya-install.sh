@@ -15,6 +15,7 @@ HERE=$(dirname "$(readlink -f "$0")")
 [ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }
 # the TouchWiz Next sources (the desktop: a separate repository; debian4goya.sh passes D4G_TW_SRC)
 SRC=$(find_touchwiz) || { echo "the TouchWiz Next sources are missing"; exit 1; }
+GSRC=$(find_goya_system) || { echo "the goya-system sources are missing"; exit 1; }
 PCT=$HERE/pc-tools
 # everything the PC needs for the whole build (qemu for the card, git + Java + ant for the J2ME games, unzip, Pillow)
 if command -v dnf >/dev/null; then
@@ -30,7 +31,7 @@ cleanup() { umount -R $M 2>/dev/null || true; rmdir $M 2>/dev/null || true; }; t
 grep -q trixie $M/etc/os-release || { echo "this is not the Debian 13 card"; exit 1; }
 for d in dev dev/pts proc sys; do mount --bind /$d $M/$d; done
 rm -f $M/etc/resolv.conf; cp -L /etc/resolv.conf $M/etc/resolv.conf
-IN() { chroot $M env LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
+IN() { chroot $M env TMPDIR=/tmp LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
 
 APKS="${1:-}"; MEDIA="${2:-}"
 if [ -z "$APKS" ]; then
@@ -65,8 +66,9 @@ IN apt-get install -y --no-install-recommends build-essential meson ninja-build 
 	xwayland squeekboard python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common dconf-cli desktop-file-utils shared-mime-info >/dev/null
 for p in grim wlr-randr gstreamer1.0-pulseaudio gstreamer1.0-x xwayland appstream fonts-roboto fonts-noto-core fonts-noto-cjk fonts-noto-ui-extra fonts-noto-color-emoji libnotify-bin wireplumber bluez rfkill sudo \
 	python3-telethon gir1.2-webkit2-4.1 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pipewire \
-	unzip python3-pip quickjs nodejs xfce4-taskmanager pulseaudio-utils desktop-base grim retroarch libretro-nestopia libretro-snes9x libretro-gambatte libretro-mgba libretro-genesisplusgx python3-python-socks alsa-utils webp-pixbuf-loader xdg-utils pipewire-bin sound-theme-freedesktop ffmpegthumbnailer tzdata fontconfig mupdf python3-pil gstreamer1.0-gtk3 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-bad pipewire pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf libspa-0.2-modules \
-	libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3; do      # optional extras (LibreOffice: only the three programs, no Java, no help)
+	unzip python3-pip quickjs nodejs xfce4-taskmanager pulseaudio-utils desktop-base grim retroarch libretro-nestopia libretro-snes9x libretro-gambatte libretro-mgba libretro-genesisplusgx python3-python-socks alsa-utils webp-pixbuf-loader xdg-utils pipewire-bin sound-theme-freedesktop ffmpegthumbnailer tzdata fontconfig mupdf python3-pil gstreamer1.0-gtk3 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-bad pipewire pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf libspa-0.2-modules; do
+	# (LibreOffice is no longer in this list: it came on every card even when it was not chosen in the build tool;
+	#  it is installed only when chosen there (TABWIZ_APPS) or from the Store, and tabwiz-fixes (A1) dresses it either way)
 	IN apt-get install -y --no-install-recommends $p >/dev/null 2>&1 || echo "    (could not install $p, skipped)"
 done
 # the mpv player is gone (TabWizDE plays everything with its own player); PackageKit only eats memory here
@@ -100,7 +102,7 @@ echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node
 mkdir -p $M/etc/xdg/autostart; install -m 644 $SRC/data/goya-rotfix.desktop $SRC/data/tabwiz-osk.desktop $M/etc/xdg/autostart/
 install -m 644 $SRC/data/tabwiz-theme.desktop $M/etc/xdg/autostart/; install -m 755 $SRC/data/tabwiz-apply-theme $M/usr/local/bin/
 # Phosh on-screen keyboard: squeekboard (phosh-osk-stub does not start on this tablet: "sm.puri.OSK0 not provided")
-[ -e $M/usr/share/applications/sm.puri.Squeekboard.desktop ] && IN update-alternatives --set Phosh-OSK /usr/share/applications/sm.puri.Squeekboard.desktop >/dev/null 2>&1 || true
+# (the Phosh/Lomiri fixes: tabwiz-fixes, at the end; the setup screen runs the same)
 IN systemctl mask packagekit.service >/dev/null 2>&1 || true
 # less memory for the sound server: no camera or Bluetooth MIDI monitors in WirePlumber
 mkdir -p $M/etc/wireplumber/wireplumber.conf.d
@@ -125,6 +127,9 @@ echo "    ok: $(du -h $M/usr/local/bin/goya-desktop | cut -f1) binary"
 
 echo "=== 3/4 session, settings app, defaults"
 S=$M/usr/local/src/goya-desktop
+# goya-system (the SM-T110 system layer, its own repository) is kept on the card too: tabwiz-fixes / tabwiz-update use it
+rm -rf $M/usr/local/src/goya-system; cp -r "$GSRC" $M/usr/local/src/goya-system; rm -rf $M/usr/local/src/goya-system/.git
+GSYS=$M/usr/local/src/goya-system
 # greetd (which makes these folders) is installed later: make them here (this was the "No such file or directory" of the first builds)
 mkdir -p $M/usr/share/wayland-sessions $M/usr/local/bin $M/usr/local/sbin $M/usr/local/share/applications $M/etc/goya $M/etc/tabwiz $M/etc/xdg/autostart $M/etc/sudoers.d
 # a Python app is installed only while it has no C version (the C programs were installed by the build above)
@@ -133,6 +138,8 @@ install -m 755 $S/store/goya-apt $M/usr/local/sbin/goya-apt
 py_app $S/browser/goya-browser
 rm -f $M/usr/local/share/goya/goya_theme.py $M/usr/local/bin/goya-zygote $M/usr/local/bin/goya-run $M/usr/local/bin/goya-hub   # the Python apps of 0.11 and their starter
 install -D -m 644 $S/data/samsung-keyboard/us.yaml $M/usr/local/share/goya/samsung-keyboard/us.yaml
+mkdir -p $M/usr/local/share/goya/locale; install -m 644 $S/data/locale/*.tsv $M/usr/local/share/goya/locale/
+# (the Arabic locale: tabwiz-fixes S3)
 py_app $S/apps/goya-*
 install -m 755 $S/tools/goya-import-touchwiz $M/usr/local/bin/
 IN update-alternatives --install /usr/bin/x-terminal-emulator x-terminal-emulator /usr/local/bin/goya-terminal 60 >/dev/null 2>&1 || true   # programs that want a terminal get TabWizDE's
@@ -146,13 +153,13 @@ for a in contacts email gmail maps dropbox downloads playstore ssuggest office; 
 printf 'goya ALL=(root) NOPASSWD: /usr/local/sbin/goya-apt\n%%sudo ALL=(root) NOPASSWD: /usr/local/sbin/goya-apt\n' > $M/etc/sudoers.d/goya-store
 chmod 440 $M/etc/sudoers.d/goya-store
 # alpha5: Settings > Memory changes the compressed swap (zram) through tabwiz-sys (checked values only)
-install -m 755 $S/system/tabwiz-sys $S/system/goya-zram $M/usr/local/sbin/
-install -m 644 $S/system/goya-zram.service $M/etc/systemd/system/goya-zram.service
+install -m 755 $GSYS/system/tabwiz-sys $GSYS/system/goya-zram $M/usr/local/sbin/
+install -m 644 $GSYS/system/goya-zram.service $M/etc/systemd/system/goya-zram.service
 printf '%%sudo ALL=(root) NOPASSWD: /usr/local/sbin/tabwiz-sys\n' > $M/etc/sudoers.d/tabwiz-sys; chmod 440 $M/etc/sudoers.d/tabwiz-sys
 IN visudo -cf /etc/sudoers.d/tabwiz-sys >/dev/null || rm -f $M/etc/sudoers.d/tabwiz-sys
 # alpha5: sudo tabwiz-update on the tablet brings Debian and TouchWiz Next up to date (Settings > About device);
 # the repository comes from publish-github.sh (update-repo.conf) or from a git clone of the sources
-install -m 755 $S/system/tabwiz-update $M/usr/local/sbin/tabwiz-update
+install -m 755 $GSYS/system/tabwiz-update $M/usr/local/sbin/tabwiz-update
 mkdir -p $M/etc/tabwiz
 if [ -f "$SRC/update-repo.conf" ]; then cp "$SRC/update-repo.conf" $M/etc/tabwiz/update.conf
 elif [ -d "$SRC/.git" ] && R=$(git -C "$SRC" remote get-url origin 2>/dev/null); then printf 'REPO=%s\n' "$R" > $M/etc/tabwiz/update.conf; fi
@@ -230,11 +237,11 @@ mkdir -p $M/etc/dconf/db/local.d $M/etc/dconf/profile
 [ -f $M/etc/dconf/profile/user ] || printf 'user-db:user\nsystem-db:local\n' > $M/etc/dconf/profile/user
 install -m 644 $S/data/20-goya-desktop.dconf $M/etc/dconf/db/local.d/20-goya-desktop
 install -m 644 $S/data/30-goya-light.dconf $M/etc/dconf/db/local.d/30-goya-light
-install -m 755 $S/system/goya-light $M/usr/local/sbin/goya-light; IN /usr/local/sbin/goya-light
-mkdir -p $M/etc/profile.d $M/etc/environment.d; install -m 644 $S/data/90-goya-render.sh $M/etc/profile.d/90-goya-render.sh
+install -m 755 $GSYS/system/goya-light $M/usr/local/sbin/goya-light; IN /usr/local/sbin/goya-light
+mkdir -p $M/etc/profile.d $M/etc/environment.d; install -m 644 $GSYS/data/90-goya-render.sh $M/etc/profile.d/90-goya-render.sh
 printf 'SAL_DISABLESKIA=1\n' > $M/etc/environment.d/90-goya-render.conf
 IN dconf update
-install -m 644 $S/data/65-goya-backlight.rules $M/etc/udev/rules.d/65-goya-backlight.rules
+install -m 644 $GSYS/data/65-goya-backlight.rules $M/etc/udev/rules.d/65-goya-backlight.rules
 mkdir -p $M/etc/systemd/logind.conf.d
 printf '[Login]\n# the power button turns the screen off/on in Goya Desktop (Phosh and XFCE handle it themselves)\nHandlePowerKey=ignore\n' > $M/etc/systemd/logind.conf.d/goya-desktop.conf
 mkdir -p $M/etc/goya
@@ -243,13 +250,16 @@ rm -f $M/home/goya/.config/goya/home-*.conf $M/home/goya/.config/goya/hotseat.co
 # 0.12 login manager: greetd + the TabWizDE login screen (goya-desktop --greeter) instead of SDDM, whose Xorg
 # greeter and kwalletd stayed in memory (~100 MB) after logging in. SDDM stays installed but off (fallback:
 # sudo systemctl disable greetd; sudo systemctl enable sddm).
-install -m 755 $S/data/tabwiz-session $M/usr/local/bin/tabwiz-session
+install -m 755 $GSYS/data/tabwiz-session $M/usr/local/bin/tabwiz-session
 install -m 755 $S/data/tabwiz-firstboot $M/usr/local/bin/tabwiz-firstboot
-install -m 755 $S/system/tabwiz-setup-helper $S/system/tabwiz-desktops $M/usr/local/sbin/
+install -m 755 $GSYS/system/tabwiz-setup-helper $GSYS/system/tabwiz-desktops $M/usr/local/sbin/
 # 0.14: Phosh: Log out / Suspend / Restart / Power off as apps too, and no password asked for them at the tablet
 mkdir -p $M/etc/polkit-1/rules.d $M/usr/local/share/applications
-install -m 644 $S/data/49-tabwiz-power.rules $M/etc/polkit-1/rules.d/
-install -m 644 $S/data/phosh/tabwiz-*.desktop $M/usr/local/share/applications/
+install -m 644 $GSYS/data/49-tabwiz-power.rules $M/etc/polkit-1/rules.d/
+install -m 644 $GSYS/data/phosh/tabwiz-*.desktop $M/usr/local/share/applications/
+# alpha6b: every fix (desktops, Mesa, EROFS, locale, programs, start menu name) is in ONE file, tabwiz-fixes,
+# each with its reason; it runs at the end of this install (and the same way in debian4goya-test.sh and on the tablet)
+install -m 755 $GSYS/system/tabwiz-fixes $M/usr/local/sbin/tabwiz-fixes
 # 0.13: AllShare's sound / second desktop helpers; TabWizDE's own lock screen effects and live wallpapers
 install -m 755 $S/data/goya-allshare-sound $S/data/goya-allshare-desktop $S/data/goya-allshare-x11 $M/usr/local/bin/
 rm -rf $M/usr/local/share/goya/lockfx $M/usr/local/share/goya/live; mkdir -p $M/usr/local/share/goya
@@ -348,21 +358,36 @@ if [ -n "$BA" ]; then
 	fi
 	IN apt-get install -y --no-install-recommends plymouth plymouth-label python3-pil >/dev/null 2>&1 || true
 	T=$M/usr/share/plymouth/themes/goya-samsung; rm -rf $T; mkdir -p $T
-	cp "$BA" $M/tmp/goya-ba.zip
 	install -m 755 $S/tools/goya-make-bootsplash $M/usr/local/bin/
-	echo "    making the boot screen frames (a few minutes through qemu)…"
-	NN=$(IN /usr/local/bin/goya-make-bootsplash /tmp/goya-ba.zip /usr/share/plymouth/themes/goya-samsung) || NN=""
-	rm -f $M/tmp/goya-ba.zip
+	# alpha6b: the frames are made once per boot animation and kept in work/cache (pictures: the same on the PC and
+	# the tablet); they are made on the PC's own Python (seconds) when it has Pillow, otherwise through qemu
+	BK=$(cat "$BA" $S/tools/goya-make-bootsplash | sha1sum | cut -c1-16); BC=$CACHE/bootsplash-$BK
+	if [ -s "$BC/counts" ]; then
+		echo "    boot screen frames: made before (work/cache)"
+	else
+		rm -rf "$BC.new"; mkdir -p "$BC.new"
+		if python3 -c 'import PIL' 2>/dev/null; then
+			echo "    making the boot screen frames (on the PC)…"
+			python3 $S/tools/goya-make-bootsplash "$BA" "$BC.new" > "$BC.new/counts" 2>/dev/null || : > "$BC.new/counts"
+		else
+			echo "    making the boot screen frames (a few minutes through qemu)…"
+			cp "$BA" $M/tmp/goya-ba.zip; mkdir -p $M/tmp/goya-bs
+			IN /usr/local/bin/goya-make-bootsplash /tmp/goya-ba.zip /tmp/goya-bs > "$BC.new/counts" 2>/dev/null || : > "$BC.new/counts"
+			cp -a $M/tmp/goya-bs/. "$BC.new/" 2>/dev/null; rm -rf $M/tmp/goya-ba.zip $M/tmp/goya-bs
+		fi
+		[ -s "$BC.new/counts" ] && { rm -rf "$BC"; mv "$BC.new" "$BC"; } || rm -rf "$BC.new"
+	fi
+	NN=""; if [ -s "$BC/counts" ]; then cp -a "$BC/." $T/; rm -f $T/counts; NN=$(cat "$BC/counts"); fi
 	if [ -n "$NN" ]; then
 		set -- $NN
 		sed -e "s/__N0__/$1/" -e "s/__N1__/$2/" $S/data/plymouth/goya-samsung.script > $T/goya-samsung.script
 		install -m 644 $S/data/plymouth/goya-samsung.plymouth $T/
-		IN plymouth-set-default-theme goya-samsung 2>/dev/null || printf '[Daemon]\nTheme=goya-samsung\n' > $M/etc/plymouth/plymouthd.conf
+		IN plymouth-set-default-theme goya-samsung 2>/dev/null || { mkdir -p $M/etc/plymouth; printf '[Daemon]\nTheme=goya-samsung\n' > $M/etc/plymouth/plymouthd.conf; }
 		# kernel command line: quiet boot with the splash (the boot messages still go to the journal)
 		for G in $M/boot/grub/grub.cfg $(for p in $(lsblk -nrpo NAME "$(lsblk -nrpo PKNAME "$ROOT")" | tail -n +2); do echo "$p"; done); do
-			if [ -b "$G" ]; then
-				[ "$G" = "$ROOT" ] && continue
-				mkdir -p $MNTD/efi; mount "$G" $MNTD/efi 2>/dev/null || continue
+			if [ -b "$GSYS" ]; then
+				[ "$GSYS" = "$ROOT" ] && continue
+				mkdir -p $MNTD/efi; mount "$GSYS" $MNTD/efi 2>/dev/null || continue
 				for C in $(find $MNTD/efi -maxdepth 4 -name grub.cfg 2>/dev/null); do
 					grep -q 'goya-splash' "$C" || { cp "$C" "$C.goya-bak"; sed -i -E '/^\s*(linux|chainloader)\s/ { /splash|keep_bootcon/! s/$/ quiet splash loglevel=3 vt.global_cursor_default=0 plymouth.ignore-serial-consoles/ }; 1i # goya-splash' "$C"; echo "    quiet boot added to $(basename $(dirname $C))/grub.cfg (backup: grub.cfg.goya-bak)"; }
 					# 0.13.2: a start-menu entry with the boot messages instead of the boot screen; the "kernel messages" entry stays loud
@@ -386,8 +411,8 @@ open(p, "w").write(s)
 GRUBLOG
 				done
 				umount $MNTD/efi
-			elif [ -f "$G" ] && ! grep -q 'goya-splash' "$G"; then
-				cp "$G" "$G.goya-bak"; sed -i -E '/^\s*(linux|chainloader)\s/ { /splash/! s/$/ quiet splash loglevel=3 vt.global_cursor_default=0 plymouth.ignore-serial-consoles/ }; 1i # goya-splash' "$G"
+			elif [ -f "$GSYS" ] && ! grep -q 'goya-splash' "$GSYS"; then
+				cp "$GSYS" "$G.goya-bak"; sed -i -E '/^\s*(linux|chainloader)\s/ { /splash/! s/$/ quiet splash loglevel=3 vt.global_cursor_default=0 plymouth.ignore-serial-consoles/ }; 1i # goya-splash' "$GSYS"
 				echo "    quiet boot added to /boot/grub/grub.cfg (backup: grub.cfg.goya-bak)"
 			fi
 		done
@@ -451,7 +476,7 @@ p = sys.argv[1]; t = open(p).read()
 m = re.search(r"menuentry '[^']*' --id goya \{.*?\n\}\n", t, re.S)
 if m:
     e = m.group(0); add = ''
-    for idn, name, arg in (('goya-gpu', 'TouchWiz Next - graphics chip (GPU)', 'tabwiz.render=gpu'), ('goya-cpu', 'TouchWiz Next - processor only (CPU, no GPU)', 'tabwiz.render=cpu')):
+    for idn, name, arg in (('goya-gpu', 'Debian 13 - graphics chip (GPU)', 'tabwiz.render=gpu'), ('goya-cpu', 'Debian 13 - processor only (CPU, no GPU)', 'tabwiz.render=cpu')):
         x = re.sub(r"menuentry '[^']*' --id goya", "menuentry '%s' --id %s" % (name, idn), e, 1); x = re.sub(r"(chainloader [^\n]*)", lambda k: k.group(1) + ' ' + arg, x); add += x
     open(p, 'w').write(t.replace(e, e + add, 1))
 PY
@@ -496,11 +521,12 @@ if [ -d "$BC/freej2me-plus" ]; then
 	if [ -f "$BC/freej2me-plus/build/freej2me_plus-lr.jar" ]; then
 		mkdir -p $M/usr/local/share/tabwiz/j2me; cp "$BC/freej2me-plus/build/freej2me_plus-lr.jar" $M/usr/local/share/tabwiz/j2me/
 		rm -rf $M/usr/local/src/freej2me-lr; cp -r "$BC/freej2me-plus/src/libretro" $M/usr/local/src/freej2me-lr
-		for J in openjdk-21-jre-headless openjdk-25-jre-headless openjdk-17-jre-headless default-jre-headless; do
+		# alpha6f: TABWIZ_ONDEMAND=1 (default): Java (~200 MB) is installed the first time a J2ME game is opened
+		[ "${TABWIZ_ONDEMAND:-1}" = 1 ] || for J in openjdk-21-jre-headless openjdk-25-jre-headless openjdk-17-jre-headless default-jre-headless; do
 			IN sh -c "command -v java" >/dev/null 2>&1 && break
 			IN apt-get install -y --no-install-recommends $J >>"$JL" 2>&1 || true
 		done
-		JAVA_OK=$(IN sh -c 'java -version 2>&1 | head -1' 2>/dev/null)
+		JAVA_OK=$(IN sh -c 'java -version 2>&1 | head -1' 2>/dev/null); [ "${TABWIZ_ONDEMAND:-1}" = 1 ] && JAVA_OK="Java on first use"
 		if IN sh -c 'cd /usr/local/src/freej2me-lr && make -j2 >/dev/null 2>&1 && mkdir -p /usr/local/lib/libretro && cp freej2me_plus_libretro.so /usr/local/lib/libretro/'; then
 			[ -n "$JAVA_OK" ] && echo "    J2ME (freej2me-plus): installed ($JAVA_OK)" || { echo "    (J2ME: emulator built, but Java did not install on the card:)"; tail -n 5 "$JL" | sed 's/^/      /'; }
 		else echo "    (J2ME emulator could not be built)"; fi
@@ -518,9 +544,6 @@ rm -rf $M/opt/tabwiz-oldweb $M/opt/tabwiz-oldweb.new $M/usr/local/bin/tabwiz-old
 install -m 755 $S/tools/tabwiz-libreoffice $M/usr/local/bin/tabwiz-libreoffice
 if [ -x $M/usr/bin/libreoffice ]; then
 	IN apt-get install -y --no-install-recommends libreoffice-style-colibre libreoffice-gtk3 >/dev/null 2>&1 || true
-	ln -sf tabwiz-libreoffice $M/usr/local/bin/libreoffice; ln -sf tabwiz-libreoffice $M/usr/local/bin/soffice
-	for d in $M/usr/share/applications/libreoffice-*.desktop; do [ -f "$d" ] || continue
-		sed -e 's#^Exec=libreoffice#Exec=/usr/local/bin/libreoffice#' "$d" > $M/usr/local/share/applications/$(basename "$d"); done
 	echo "    LibreOffice: lighter settings, Office-like ribbon and icons"
 fi
 # 0.14: Translate's offline voice, Power Cloud's Remote Desktop client, and the Colab notebook / PC server to hand
@@ -531,18 +554,41 @@ for h in $M/home/*; do [ -d "$h" ] || continue; mkdir -p "$h/PowerCloud"; cp $M/
 mkdir -p $M/etc/xdg/autostart; install -m 644 $S/data/tabwiz-lookd.desktop $M/etc/xdg/autostart/tabwiz-lookd.desktop
 # 0.14: game consoles: PS1 (pcsx_rearmed built in the card's system, ~20 min through qemu), N64, DS; PSP on request
 install -m 755 $S/tools/tabwiz-emulators $M/usr/local/bin/tabwiz-emulators
+install -m 755 $GSYS/system/tabwiz-ondemand $M/usr/local/sbin/tabwiz-ondemand
+printf '%%sudo ALL=(root) NOPASSWD: /usr/local/sbin/tabwiz-ondemand\n' > $M/etc/sudoers.d/tabwiz-ondemand; chmod 440 $M/etc/sudoers.d/tabwiz-ondemand
 if [ "${TABWIZ_EMULATORS:-1}" = 1 ] && ! step_done emulators; then
-	echo "    emulators (PS1 is built here, ~20 minutes)…"; IN /usr/local/bin/tabwiz-emulators 2>&1 | sed 's/^/    /' || true; step_mark emulators
+	# alpha6b: the PS1 core (pcsx_rearmed, ~20 minutes through qemu) is kept in work/cache by its upstream version:
+	# it is built again only when pcsx_rearmed itself changes (offline: the newest one kept is used)
+	PR=https://github.com/libretro/pcsx_rearmed.git; CC=$CACHE/cores; mkdir -p $CC
+	PV=$(git ls-remote "$PR" HEAD 2>/dev/null | cut -c1-12); PC=""
+	if [ -n "$PV" ]; then [ -s "$CC/pcsx_rearmed-$PV.so" ] && PC=$CC/pcsx_rearmed-$PV.so
+	else PC=$(ls -t $CC/pcsx_rearmed-*.so 2>/dev/null | head -n 1); fi
+	mkdir -p $M/usr/local/lib/libretro
+	if [ -n "$PC" ]; then cp "$PC" $M/usr/local/lib/libretro/pcsx_rearmed_libretro.so; echo "    PS1 core: built before ($(basename "$PC" .so | cut -d- -f2), work/cache)"
+	else echo "    emulators (PS1 is built here, ~20 minutes; kept for the next builds)…"; fi
+	# alpha6f: TABWIZ_ONDEMAND=1 (default): RetroArch and the Debian cores are not put in the image (smaller download);
+	# Game Hub installs them the first time a game is opened (tabwiz-ondemand). Only the built PS1 core goes in.
+	if [ "${TABWIZ_ONDEMAND:-1}" = 1 ]; then IN env TABWIZ_EMU_CORES_ONLY=1 /usr/local/bin/tabwiz-emulators 2>&1 | sed 's/^/    /' || true
+		echo "    RetroArch: installed on the tablet the first time a game is opened"
+	else IN /usr/local/bin/tabwiz-emulators 2>&1 | sed 's/^/    /' || true; fi
+	[ -z "$PC" ] && [ -n "$PV" ] && [ -s $M/usr/local/lib/libretro/pcsx_rearmed_libretro.so ] && \
+		{ rm -f $CC/pcsx_rearmed-*.so; cp $M/usr/local/lib/libretro/pcsx_rearmed_libretro.so "$CC/pcsx_rearmed-$PV.so"; }
+	step_mark emulators
 fi
 
 
 # programs chosen in the build tool (TABWIZ_APPS="libreoffice gimp vlc ..."), from Debian
 if [ -n "${TABWIZ_APPS:-}" ]; then
 	PK=""; for a in $TABWIZ_APPS; do case $a in
-		libreoffice) PK="$PK libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3" ;;
+		libreoffice) PK="$PK libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-style-colibre" ;;
 		firefox) PK="$PK firefox-esr" ;; *) PK="$PK $a" ;; esac; done
 	echo "    programs:$PK"; IN apt-get install -y --no-install-recommends $PK 2>&1 | tail -n 2 | sed 's/^/    /' || echo "    (some programs were not installed)"
 fi
+echo "=== fixes (tabwiz-fixes: one file, every fix with its reason)"
+# (the boot partition inside the card's system, so the fixes reach the start menu too)
+EM=""; if [ -n "${ESP:-}" ] && ! mountpoint -q $M/boot/efi; then mkdir -p $M/boot/efi; mount "$ESP" $M/boot/efi && EM=1; fi
+IN /usr/local/sbin/tabwiz-fixes all || echo "    (some fixes failed: the install goes on)"
+[ -n "$EM" ] && umount $M/boot/efi
 echo "=== 4/4 done"
 rm -f $M/etc/resolv.conf; ln -s ../run/NetworkManager/resolv.conf $M/etc/resolv.conf
 sync

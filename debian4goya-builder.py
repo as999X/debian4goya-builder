@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""debian4goya Builder - builds a Debian for Goya card (or an image file) for the Samsung Galaxy Tab 3 Lite (SM-T110, goyawifi).
+"""debian4goya Builder - builds a Debian card (debian4goya) (or an image file) for the Samsung Galaxy Tab 3 Lite (SM-T110, goyawifi).
 
 Run on your PC (Fedora or Debian/Ubuntu, x86_64):   python3 debian4goya-builder.py
 Without a window (CLI):   python3 debian4goya-builder.py --cli --card /dev/sdX FIRMWARE   (or --image FILE, --fix-efi /dev/sdX)
   the options are those of debian4goya.sh (see --cli --help); settings through the environment, e.g.
-  TABWIZ_DESKTOPS="phosh lomiri" TABWIZ_APPS="libreoffice vlc" MIRROR=... TABWIZ_REBUILD=1
+  TABWIZ_DESKTOPS="phosh" TABWIZ_APPS="libreoffice vlc" MIRROR=... TABWIZ_REBUILD=1
 It runs debian4goya.sh (next to this file) as root through pkexec, with the choices made here.
 
 Needs: python3-gobject + GTK 3 (preinstalled on Fedora Workstation; Debian: sudo apt install python3-gi gir1.2-gtk-3.0).
@@ -37,7 +37,6 @@ FIRMWARE_TEXT = (
 DESKTOPS = [
     # name, title, suggested, note (keep in step with system/tabwiz-desktops)
     ("phosh", "Phosh", True, "Phone desktop (GNOME). Tested on this tablet."),
-    ("lomiri", "Lomiri", True, "Ubuntu Touch desktop; keyboard fixed for other programs, its login manager removed."),
     ("xfce", "XFCE", False, "X11, light, not made for touch."),
     ("cinnamon", "Cinnamon", False, "Heavy: slow on 512 MB."),
     ("kde", "KDE Plasma", False, "Heavy for 512 MB, not tested."),
@@ -85,6 +84,9 @@ class Builder(Gtk.Window):
         self.set_titlebar(hb)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         outer.pack_start(self.stack, True, True, 0)
+        love = Gtk.Label(margin_top=4, margin_bottom=6)
+        love.set_markup('<small>made with love by as999(as999X) \u2764\ufe0f</small>')
+        outer.pack_end(love, False, False, 0)
         self.stack.add_named(self.page_choices(), "choices")
         self.stack.add_named(self.page_log(), "log")
 
@@ -197,7 +199,7 @@ class Builder(Gtk.Window):
         ab.pack_start(self.emus, False, False, 0)
         box.pack_start(self.frame("5. Programs", ab), False, False, 0)
 
-        go = Gtk.Button(label="Build Debian for Goya")
+        go = Gtk.Button(label="Build Debian (debian4goya)")
         go.get_style_context().add_class("suggested-action")
         go.connect("clicked", self.start)
         box.pack_start(go, False, False, 6)
@@ -295,6 +297,13 @@ class Builder(Gtk.Window):
             "TABWIZ_SETUP": "1" if self.setup_screen.get_active() else "0", "MIRROR": self.mirror.get_text().strip() or "http://deb.debian.org/debian", "TABWIZ_REBUILD": "1" if self.rebuild.get_active() else "0",
             "SUDO_USER": os.environ.get("USER", ""),
         }
+        # a build that stopped: the window asks (the script has no keyboard when it runs from here)
+        st = os.path.join(HERE, "work", "state")
+        if os.path.isfile(os.path.join(st, "run.env")) and os.path.isfile(os.path.join(st, "parts.done")):
+            last = open(os.path.join(st, "order")).read().split()[-1:] if os.path.isfile(os.path.join(st, "order")) else []
+            env["DEBIAN4GOYA_RESUME"] = "1" if self.ask(
+                f"The last build stopped (last step done: {last[0] if last else '?'}).\n\n"
+                "Continue from where it stopped? (the image does not grow)\nNo = start again from nothing.") else "0"
         cmd = ["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + ["bash", SCRIPT] + where + [self.firmware]
         self.stack.set_visible_child_name("log")
         self.append("$ " + " ".join(shlex.quote(c) for c in cmd if not c.startswith("TABWIZ_PASS")) + "\n")

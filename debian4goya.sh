@@ -43,7 +43,8 @@ done
 [ -n "$CARD$IMG$FIX" ] || die "say where: --card /dev/sdX  or  --image file.img   (see: $0 --help)"
 # the TouchWiz Next sources: a separate repository (downloaded into work/cache unless you have them already)
 S=$(find_touchwiz) || die "the TouchWiz Next sources are missing"; export D4G_TW_SRC=$S
-SYS=$S/system
+G=$(find_goya_system) || die "the goya-system sources are missing"; export D4G_GS_SRC=$G
+SYS=$G/system
 echo "    TouchWiz Next sources: $S"
 # ------------------------------------------------------------------ the boot partition (GOYAEFI)
 # kernel + device tree + GRUB + grub.cfg; written right after Debian's first stage, so a later failure never leaves
@@ -67,11 +68,11 @@ write_esp() {   # $MNT = the root with /boot/efi mounted, $PUUID = the root part
 	{
 		echo 'set default="goya"'; echo 'set timeout=3'
 		[ -f "$S/data/grub/tabwiz-grub-theme.cfg" ] && cat "$S/data/grub/tabwiz-grub-theme.cfg"
-		ent goya 'Debian for Goya' "$QUIET"
-		ent goya-gpu 'Debian for Goya - graphics chip (GPU)' "tabwiz.render=gpu $QUIET"
-		ent goya-cpu 'Debian for Goya - processor only (CPU, no GPU)' "tabwiz.render=cpu $QUIET"
-		ent goya-up 'Debian for Goya - one CPU core' "maxcpus=1 $QUIET"
-		ent goya-debug 'Debian for Goya - debug mode (boot messages and logs)' 'goyafb keep_bootcon ignore_loglevel loglevel=7 plymouth.enable=0 systemd.show_status=true panic=0 tabwiz.debug=1'
+		ent goya 'Debian 13' "$QUIET"
+		ent goya-gpu 'Debian 13 - graphics chip (GPU)' "tabwiz.render=gpu $QUIET"
+		ent goya-cpu 'Debian 13 - processor only (CPU, no GPU)' "tabwiz.render=cpu $QUIET"
+		ent goya-up 'Debian 13 - one CPU core' "maxcpus=1 $QUIET"
+		ent goya-debug 'Debian 13 - debug mode (boot messages and logs)' 'goyafb keep_bootcon ignore_loglevel loglevel=7 plymouth.enable=0 systemd.show_status=true panic=0 tabwiz.debug=1'
 	} > "$MNT/boot/efi/grub/grub.cfg"
 	sync
 }
@@ -94,7 +95,7 @@ if [ -n "$FIX" ]; then
 	trap 'set +e; for d in dev/pts dev proc sys boot/efi; do umount "$MNT/$d" 2>/dev/null; done; umount "$MNT"; rmdir "$MNT"' EXIT
 	[ -x "$MNT/usr/bin/apt-get" ] || die "goyaroot on $FIX has no Debian system (the build stopped early): build the card again"
 	for d in dev dev/pts proc sys; do mount --bind "/$d" "$MNT/$d"; done
-	IN() { chroot "$MNT" /usr/bin/env LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
+	IN() { chroot "$MNT" /usr/bin/env TMPDIR=/tmp LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
 	if [ ! -d "$MNT/usr/lib/grub/arm-efi" ]; then cp -L /etc/resolv.conf "$MNT/etc/resolv.conf"; IN apt-get update -qq; IN apt-get install -y --no-install-recommends grub-efi-arm-bin grub-common; fi
 	PUUID=$(blkid -s PARTUUID -o value "$P2")
 	echo "=== rewriting GOYAEFI on $FIX (root PARTUUID=$PUUID)"
@@ -123,7 +124,8 @@ RESUME=0; BACKUP=""
 if [ -f "$STATE/run.env" ] && [ "$(sed -n 's/^TARGET=//p' "$STATE/run.env")" = "$TARGET" ] && step_done parts; then
 	echo; echo "A build for $TARGET stopped before it was finished (the last step done: $(step_last))."
 	if [ -n "${DEBIAN4GOYA_RESUME:-}" ]; then a=$([ "$DEBIAN4GOYA_RESUME" = 1 ] && echo y || echo n)
-	else read -r -p "Continue from where it stopped? (the image does not grow) [Y/n]  n = start again from nothing: " a; fi
+	elif [ -t 0 ]; then read -r -p "Continue from where it stopped? (the image does not grow) [Y/n]  n = start again from nothing: " a || a=y
+	else a=y; echo "    (no keyboard: continuing; DEBIAN4GOYA_RESUME=0 starts again)"; fi
 	case "${a:-y}" in
 	n|N) step_reset ;;
 	*) if [ -n "$IMG" ] && [ ! -f "$IMG" ]; then echo "    the image file $IMG is gone: starting again"; step_reset
@@ -157,7 +159,7 @@ if [ -n "$CARD" ]; then
 			fi
 		fi
 	fi
-	if [ "$RESUME" = 0 ] && [ "${TABWIZ_YES:-}" != 1 ]; then read -r -p "ERASE everything on $CARD and install Debian for Goya? Type YES: " a; [ "$a" = YES ] || die "stopped, nothing changed"; fi
+	if [ "$RESUME" = 0 ] && [ "${TABWIZ_YES:-}" != 1 ]; then read -r -p "ERASE everything on $CARD and install Debian (debian4goya)? Type YES: " a; [ "$a" = YES ] || die "stopped, nothing changed"; fi
 fi
 CARD2=""
 if [ -n "$CARD" ] && [ -n "$IMG" ]; then CARD2=$CARD; CARD=""; fi   # both: the image is built, the card gets it at the end
@@ -212,12 +214,13 @@ PUUID=$(blkid -s PARTUUID -o value "$P2")
 # ------------------------------------------------------------------ Debian 13
 # alpha4: the finished Debian base (steps 2-3: Debian, packages, desktops) is kept on the PC and reused by the next
 # build (minutes instead of an hour under ARM emulation); it is then brought up to date with apt. A new base is made
-# when the package list or the desktops change, or with TABWIZ_REBUILD=1. Cache: work/cache (inside this tool's folder)
+# when the package list or the desktops (or how one is installed) change, or with TABWIZ_REBUILD=1 (alpha6b:
+# a change to the fixes no longer makes a new base: they live in tabwiz-fixes and run on every build). Cache: work/cache (inside this tool's folder)
 BC=$CACHE; mkdir -p "$BC"
-BKEY=$( { sed -n '/^IN apt-get install -y --no-install-recommends systemd-sysv/,/zstd$/p' "$0"; echo "$SUITE ${TABWIZ_DESKTOPS-phosh}"; cat "$SYS/tabwiz-desktops"; } | sha256sum | cut -c1-16)
+BKEY=$( { sed -n '/^IN apt-get install -y --no-install-recommends systemd-sysv/,/zstd$/p' "$0"; echo "$SUITE ${TABWIZ_DESKTOPS-phosh}"; sed -n '/^one() {/,/^}/p' "$SYS/tabwiz-desktops"; } | sha256sum | cut -c1-16)
 BASE=$BC/debian-base-$BKEY.tar.zst
 mount_binds() { for d in dev dev/pts proc sys; do mount --bind "/$d" "$MNT/$d"; done; cp -L /etc/resolv.conf "$MNT/etc/resolv.conf"; }
-IN() { chroot "$MNT" /usr/bin/env LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
+IN() { chroot "$MNT" /usr/bin/env TMPDIR=/tmp LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
 if step_done pkgs; then
 	echo "=== 2-3/5 Debian 13 and the packages: done before"; mount_binds
 elif [ -s "$BASE" ] && [ "${TABWIZ_REBUILD:-0}" != 1 ]; then
@@ -242,7 +245,7 @@ for try in 1 2 3; do
 	[ "$try" = 3 ] && die "Debian could not be downloaded 3 times (network or mirror). Try: MIRROR=http://ftp.de.debian.org/debian"
 	echo "    download failed, trying again ($try/3)…"; sleep 5
 done
-chroot "$MNT" /debootstrap/debootstrap --second-stage
+TMPDIR=/tmp chroot "$MNT" /debootstrap/debootstrap --second-stage
 mount_binds
 echo "    the boot partition (kernel, GRUB)"; write_esp
 cat > "$MNT/etc/apt/sources.list" <<SL
@@ -318,14 +321,14 @@ if step_done desktop; then echo "    done before"; else
 rm -f "$MNT/etc/resolv.conf"; cp -L /etc/resolv.conf "$MNT/etc/resolv.conf"
 for d in proc sys dev/pts dev; do umount "$MNT/$d" 2>/dev/null || true; done
 umount "$MNT/boot/efi"; umount "$MNT"
-TABWIZ_ROOT=$P2 TABWIZ_ESP=$P1 D4G_TW_SRC=$S bash "$HERE/debian4goya-install.sh" "$APKS"
+TABWIZ_ROOT=$P2 TABWIZ_ESP=$P1 D4G_TW_SRC=$S D4G_GS_SRC=$G bash "$HERE/debian4goya-install.sh" "$APKS"
 step_mark desktop
 fi
 # the saved home folder back
 if [ -n "$BACKUP" ] && ! step_done home; then
 	mount "$P2" "$MNT"
 	echo "    putting the saved home folder back…"
-	tar -C "$MNT/home" -xpf "$BACKUP" && chroot "$MNT" sh -c 'for h in /home/*; do u=$(basename "$h"); id "$u" >/dev/null 2>&1 && chown -R "$u:$u" "$h"; done'
+	tar -C "$MNT/home" -xpf "$BACKUP" && TMPDIR=/tmp chroot "$MNT" sh -c 'for h in /home/*; do u=$(basename "$h"); id "$u" >/dev/null 2>&1 && chown -R "$u:$u" "$h"; done'
 	# settings of the old desktop that 0.12 replaces
 	rm -f "$MNT"/home/*/.config/goya/home-*.conf
 	umount "$MNT"
@@ -354,7 +357,18 @@ if [ -n "$IMG" ]; then
 fi
 if [ -n "$CARD2" ]; then
 	echo "=== writing the image to $CARD2"
-	for p in $(lsblk -nrpo NAME "$CARD2" | tail -n +2); do for m in $(findmnt -rn -S "$p" -o TARGET); do umount "$m"; done; done
+	# alpha6: Fedora mounts the card by itself (Files, a terminal open in it): ask udisks, then a lazy unmount
+	# (the programs still holding it are left alone); the card is never written while something is still mounted
+	sync
+	for p in $(lsblk -nrpo NAME "$CARD2" | tail -n +2); do for m in $(findmnt -rn -S "$p" -o TARGET); do
+		umount "$m" 2>/dev/null || udisksctl unmount -b "$p" >/dev/null 2>&1 || {
+			echo "    $m is busy (a window open on the card?): detached, the card is written anyway"; umount -l "$m"; }
+	done; done
+	sleep 1
+	BUSY=""; for p in $(lsblk -nrpo NAME "$CARD2" | tail -n +2); do findmnt -rn -S "$p" >/dev/null && BUSY=1; done
+	if [ -n "$BUSY" ]; then
+		die "$CARD2 is still mounted: close the file manager on the card (or take it out and put it back) and run the same command again"
+	fi
 	wipefs -aq "$CARD2"
 	dd if="$IMG" of="$CARD2" bs=4M conv=fsync status=progress
 	partprobe "$CARD2" 2>/dev/null || true; udevadm settle 2>/dev/null || true; sleep 2
@@ -382,7 +396,9 @@ if [ -n "$IMG" ] && [ -f "$IMG" ] && [ "${TABWIZ_COMPRESS:-xz}" != none ]; then
 	else echo "    (compression failed: the image stays uncompressed)"; fi
 fi
 D4G_OK=1   # the cleanup trap now removes work/tmp, mnt, fw, state, logs (work/cache stays)
-echo "Done. Debian for Goya is on ${CARD2:+$CARD2 and }${CARD:-$IMG}."
+echo "Done. Debian is on ${CARD2:+$CARD2 and }${CARD:-$IMG}."
 [ -n "$IMG" ] && [ -z "$CARD2" ] && echo "Write it to the WHOLE card:  sudo dd if=$IMG of=/dev/sdX bs=4M status=progress conv=fsync"
 [ -n "$BACKUP" ] && echo "Your old home folder is also kept on the PC: $BACKUP"
 echo "First boot: the setup screen (language, Wi-Fi, time zone, desktops), then the login screen (user goya)."
+echo
+echo "made with love by as999(as999X) ❤️"
